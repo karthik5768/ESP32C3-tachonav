@@ -11,7 +11,7 @@
 #define RPM_SIMULATE 0
 #endif
 constexpr uint8_t RPM_PIN = 3;
-constexpr float PULSES_PER_REV = 0.5f;
+constexpr float PULSES_PER_REV = 1.0f;
 constexpr uint16_t RPM_MAX = 9000;
 constexpr uint16_t RPM_REDLINE = 6000;
 constexpr uint16_t RPM_WARN = 4000;
@@ -34,6 +34,8 @@ constexpr int kTickerY = 154;
 constexpr uint8_t kTickerFontSize = 2;
 constexpr uint32_t kRpmUpdateIntervalMs = 50;
 constexpr uint32_t kNavigationHysteresisMs = 700;
+constexpr float kRpmRiseTimeMs = 140.0f;
+constexpr float kRpmFallTimeMs = 240.0f;
 constexpr int kArcSegmentCount = 270;
 constexpr int kArcOuterRadius = 108;
 constexpr int kArcInnerRadius = 103;
@@ -57,6 +59,9 @@ volatile uint32_t rpmPeriodUs = 0;
 float smoothedRpm = 0;
 int lastArcSegments = -1;
 int lastDisplayedRpm = -1;
+#if RPM_SIMULATE
+uint32_t rpmSimulationStartedAt = 0;
+#endif
 portMUX_TYPE rpmMux = portMUX_INITIALIZER_UNLOCKED;
 
 void drawCentered(String text, int y, uint8_t size, uint16_t color,
@@ -77,8 +82,9 @@ void IRAM_ATTR onRpmPulse() {
 
 float measureRpm(uint32_t nowMs) {
 #if RPM_SIMULATE
-  constexpr uint32_t kSweepHalfPeriodMs = 8000;
-  const uint32_t phase = nowMs % (2 * kSweepHalfPeriodMs);
+  constexpr uint32_t kSweepHalfPeriodMs = 4000;
+  const uint32_t phase =
+      (nowMs - rpmSimulationStartedAt) % (2 * kSweepHalfPeriodMs);
   const uint32_t position =
       phase <= kSweepHalfPeriodMs ? phase : 2 * kSweepHalfPeriodMs - phase;
   return static_cast<float>(position) * RPM_MAX / kSweepHalfPeriodMs;
@@ -98,18 +104,23 @@ float measureRpm(uint32_t nowMs) {
 }
 
 bool updateRpmEstimate(uint32_t nowMs) {
-  if (nowMs - lastRpmUpdateAt < kRpmUpdateIntervalMs) {
+  const uint32_t elapsedMs = nowMs - lastRpmUpdateAt;
+  if (elapsedMs < kRpmUpdateIntervalMs) {
     return false;
   }
   lastRpmUpdateAt = nowMs;
 
   const float measured = min(measureRpm(nowMs), static_cast<float>(RPM_MAX));
-  if (measured == 0) {
+  if (smoothedRpm == 0 && measured == 0) {
+    return true;
+  }
+  const float timeConstantMs =
+      measured < smoothedRpm ? kRpmFallTimeMs : kRpmRiseTimeMs;
+  const float alpha =
+      1.0f - expf(-static_cast<float>(elapsedMs) / timeConstantMs);
+  smoothedRpm += alpha * (measured - smoothedRpm);
+  if (measured == 0 && smoothedRpm < 20.0f) {
     smoothedRpm = 0;
-  } else if (smoothedRpm == 0) {
-    smoothedRpm = measured;
-  } else {
-    smoothedRpm += 0.30f * (measured - smoothedRpm);
   }
   return true;
 }
@@ -248,6 +259,13 @@ void drawRpmDisplay(float rpm) {
     drawCentered("RPM", 145, 2, kMuted);
     lastDisplayedRpm = displayRpm;
   }
+}
+
+void drawSimulationIndicator() {
+#if RPM_SIMULATE
+  drawCentered(navigationMode ? "SIM" : "SIMULATION",
+               navigationMode ? 220 : 166, 1, kMuted);
+#endif
 }
 
 void updateNavigationMode(bool requestedMode, uint32_t nowMs) {
@@ -401,6 +419,24 @@ void drawFrame() {
   display.drawCircle(kScreenCenter, kScreenCenter, 113, kPanel);
 }
 
+void drawStartupAnimation() {
+  display.fillScreen(kBackground);
+  drawFrame();
+  drawCentered("TACHONAV", 103, 3, kPrimary);
+  drawCentered("STARTING", 132, 1, kMuted);
+  for (int segment = 0; segment < kArcSegmentCount; ++segment) {
+    const float segmentRpm =
+        (segment + 0.5f) * RPM_MAX / kArcSegmentCount;
+    drawRpmArcSegment(segment, rpmZoneColor(segmentRpm));
+    delay(2);
+  }
+  for (int segment = kArcSegmentCount - 1; segment >= 0; --segment) {
+    drawRpmArcSegment(segment, kBackground);
+    delay(2);
+  }
+  delay(180);
+}
+
 void drawConnectionBadge(bool connected) {
   constexpr int badgeX = 56;
   constexpr int badgeY = 35;
@@ -414,17 +450,21 @@ void drawConnectionBadge(bool connected) {
 }
 
 void drawNavigationScreen(const Navigation& navigation) {
-  display.drawCircle(kScreenCenter, 89, 34, kOutline);
+  display.drawCircle(kScreenCenter, 83, 27, kOutline);
   if (navigation.hasIcon) {
-    display.drawBitmap(96, 65, navigation.icon, 48, 48, kAccent);
+    display.drawBitmap(96, 59, navigation.icon, 48, 48, kAccent);
   } else {
-    display.drawLine(120, 70, 120, 100, kAccent);
-    display.drawLine(120, 70, 107, 84, kAccent);
-    display.drawLine(120, 70, 133, 84, kAccent);
+    display.drawLine(120, 62, 120, 92, kAccent);
+    display.drawLine(120, 62, 107, 76, kAccent);
+    display.drawLine(120, 62, 133, 76, kAccent);
   }
 
-  drawCentered(navigation.distance, 116, 3, kAccent);
-  display.drawFastHLine(52, 141, 136, kOutline);
+  drawCentered("DISTANCE TO TURN", 111, 1, kMuted);
+  const String turnDistance =
+      navigation.title.length() > 0 ? navigation.title : "--";
+  drawCentered(turnDistance, 121, 2, kAccent);
+  drawCentered("TO DEST " + navigation.distance, 140, 1, kMuted, 172);
+  display.drawFastHLine(52, 150, 136, kOutline);
   drawInstructionTicker(navigation.directions, millis());
 
   const String footer = formatEta(navigation);
@@ -452,6 +492,7 @@ void renderScreen() {
     displayedInstruction = "";
   }
   drawRpmDisplay(smoothedRpm);
+  drawSimulationIndicator();
 }
 
 void connectionCallback(bool connected) {
@@ -491,11 +532,19 @@ void setup() {
 
   watch.setConnectionCallback(connectionCallback);
   watch.setConfigurationCallback(configurationCallback);
+  drawStartupAnimation();
   watch.begin();
 
   Serial.print("Chronos BLE address: ");
   Serial.println(watch.getAddress());
   renderScreen();
+  lastRpmUpdateAt = millis();
+#if RPM_SIMULATE
+  rpmSimulationStartedAt = lastRpmUpdateAt;
+  Serial.println("[RPM] Simulation enabled");
+#else
+  Serial.println("[RPM] Hardware pulse input enabled");
+#endif
 }
 
 void loop() {
