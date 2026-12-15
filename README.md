@@ -7,7 +7,7 @@ contain a GPS receiver or calculate routes on-device. It can also display RPM
 measured from an inductive tachometer.
 
 # DEMO on my bajaj discover:
-<img src="/assets/svideo2.gif">
+<img src="/assets/svideo2.gif"> <img src="/assets/photo1.jpeg">
 ## Hardware
 
 - ESP32-C3
