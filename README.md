@@ -1,10 +1,13 @@
-# ESP32-C3 Chronos Navigation Display
+# ESP32-C3 Chronos Navigation Display + Tachometer
 
 This prototype shows turn-by-turn guidance received over BLE from the Chronos
 Android app. Google Maps and the phone provide location and route calculation;
 the ESP32-C3 only receives and displays the current instruction. It does not
-contain a GPS receiver or calculate routes on-device.
+contain a GPS receiver or calculate routes on-device. It can also display RPM
+measured from an inductive tachometer.
 
+# DEMO on my bajaj discover:
+<img src="/assets/svideo2.gif">
 ## Hardware
 
 - ESP32-C3
@@ -39,12 +42,24 @@ signal does not provide a defined low level. The default assumes 0.5 pulses per
 crankshaft revolution. Change `PULSES_PER_REV`, `RPM_MAX`, `RPM_WARN`,
 `RPM_REDLINE`, and `MIN_PULSE_GAP_US` in `src/main.cpp` for the engine and
 sensor. Set `RPM_SIMULATE` to `1` to test with a simulated RPM sweep.
+The screen shows a `SIMULATION` indicator (or `SIM` during navigation) when
+that mode is compiled in.
 
 The RPM screen is shown when navigation is inactive, with a large center
-reading and a 270-degree, 6-pixel-thick arc with 1k-RPM tick marks. During navigation, the same arc
-and a small RPM reading share the screen with the Chronos guidance. Navigation
-mode follows Chronos navigation events with 700 ms hysteresis. There is no
-Wi-Fi or web-server RPM output.
+reading in a bold italic font and a 270-degree, 6-pixel-thick arc. Tick marks
+appear every 1,000 RPM, with a moving pointer at the current reading. At
+redline, the screen background flashes red without blocking BLE handling.
+During navigation, the arc and a small RPM reading share the screen with the
+Chronos turn icon, distance to the next turn, total destination distance,
+directions, and ETA. Navigation mode follows Chronos navigation events with
+700 ms hysteresis. There is no Wi-Fi or web-server RPM output.
+
+On startup, a short welcome screen draws a sweeping arc out and back before
+Chronos BLE is initialized. Outside navigation mode, reaching redline flashes
+the original red background at 5 Hz while keeping the UI and a larger white RPM
+number visible. The display is briefly blanked while each background change is
+drawn to prevent a top-to-bottom color wipe. The redline flash is disabled as
+soon as navigation becomes active.
 
 ## Build and flash
 
