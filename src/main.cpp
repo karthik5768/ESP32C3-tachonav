@@ -2,14 +2,21 @@
 #include <Adafruit_GC9A01A.h>
 #include <Adafruit_GFX.h>
 #include <ChronosESP32.h>
+#include <Fonts/FreeSansBold9pt7b.h>
+#include <Fonts/FreeSansBold12pt7b.h>
+#include <Fonts/FreeSansBold18pt7b.h>
+#include <Fonts/FreeSansBold24pt7b.h>
 #include <SPI.h>
 
 #include <atomic>
 
 // === RPM FEATURE ===
 #ifndef RPM_SIMULATE
-#define RPM_SIMULATE 1
+#define RPM_SIMULATE 0
 #endif
+
+// === UI REDESIGN ===
+constexpr uint16_t kDisplayRotationDegrees = 0;
 constexpr bool kStartWithDayTheme = false;
 constexpr uint8_t RPM_PIN = 3;
 constexpr float PULSES_PER_REV = 1.0f;
@@ -20,44 +27,112 @@ constexpr uint32_t MIN_PULSE_GAP_US = 1500;
 
 namespace {
 
+constexpr int kScreenWidth = 240;
+constexpr int kScreenCenter = 120;
+constexpr int kScreenRadius = 120;
+constexpr int kTextSafeRadius = 112;
+constexpr int kTextEdgeMargin = 5;
+
+constexpr int kArcSegmentCount = 270;
+constexpr int kDarkArcOuterRadius = 114;
+constexpr int kDarkArcInnerRadius = 108;
+constexpr int kDayArcOuterRadius = 114;
+constexpr int kDayArcInnerRadius = 105;
+constexpr int kRpmDisplayStep = 25;
+
+constexpr uint8_t kSmallFontSize = 9;
+constexpr int kHeaderClearTop = 16;
+constexpr int kHeaderClearHeight = 41;
+constexpr int kNavigationHeaderTimeBaseline = 30;
+constexpr int kNavigationHeaderDistanceBaseline = 50;
+constexpr int kSimBadgeY = 41;
+constexpr int kStreetTop = 57;
+constexpr int kStreetHeight = 20;
+constexpr int kStreetBaseline = 74;
+constexpr int kStreetViewportWidth = 160;
+constexpr int kStreetCanvasWidth = 384;
+constexpr int kStreetMarqueeGap = 32;
+constexpr int kStreetMarqueeCanvasWidth =
+    kStreetCanvasWidth * 2 + kStreetMarqueeGap;
+constexpr int kLargeRpmValueTop = 104;
+constexpr int kLargeRpmValueHeight = 54;
+constexpr int kLargeRpmLabelBaseline = 173;
+constexpr int kArrowSize = 76;
+constexpr int kArrowLeft = (kScreenWidth - kArrowSize) / 2;
+constexpr int kArrowTop = 78;
+constexpr int kTurnDistanceTop = 156;
+constexpr int kTurnDistanceHeight = 32;
+constexpr int kTurnDistanceBaseline = 184;
+constexpr int kDestinationTop = 188;
+constexpr int kDestinationHeight = 21;
+constexpr int kDestinationBaseline = 207;
+constexpr int kPhoneDotX = 96;
+constexpr int kPhoneDotY = 218;
+
+constexpr uint32_t kRpmUpdateIntervalMs = 50;
+constexpr uint32_t kNavigationHysteresisMs = 700;
+constexpr uint32_t kNavigationTransitionDurationMs = 180;
+constexpr uint32_t kThemeTransitionDurationMs = 500;
+constexpr uint32_t kStartupTransitionDurationMs = 500;
+constexpr uint32_t kTransitionFrameIntervalMs = 16;
+constexpr uint32_t kConnectionToastDurationMs = 1400;
+constexpr uint32_t kStartupSegmentIntervalMs = 2;
+constexpr uint32_t kStreetMarqueeFrameIntervalMs = 35;
+constexpr uint32_t kStreetMarqueePauseMs = 700;
+constexpr float kRpmRiseTimeMs = 140.0f;
+constexpr float kRpmFallTimeMs = 240.0f;
+
 uint16_t kBackground = GC9A01A_BLACK;
 uint16_t kPrimary = GC9A01A_WHITE;
 uint16_t kAccent = GC9A01A_CYAN;
 uint16_t kMuted = GC9A01A_LIGHTGREY;
 uint16_t kPanel = 0x10A3;
 uint16_t kOutline = 0x31A6;
+uint16_t kArcTrackColor = 0x2104;
 uint16_t kRpmLowColor = GC9A01A_GREEN;
 uint16_t kRpmWarnColor = GC9A01A_YELLOW;
 uint16_t kRpmRedlineColor = GC9A01A_RED;
-constexpr int kScreenCenter = 120;
-constexpr int kSafeRadius = 108;
-constexpr int kSafeInset = 4;
-constexpr int kTickerWidth = 184;
-constexpr int kTickerHeight = 16;
-constexpr int kTickerY = 154;
-constexpr uint8_t kTickerFontSize = 2;
-constexpr uint32_t kRpmUpdateIntervalMs = 50;
-constexpr uint32_t kNavigationHysteresisMs = 700;
-constexpr uint32_t kNavigationTransitionDurationMs = 180;
-constexpr uint32_t kThemeTransitionDurationMs = 500;
-constexpr uint32_t kStartupTransitionDurationMs = 500;
-constexpr uint32_t kNavigationTransitionFrameMs = 16;
-constexpr float kRpmRiseTimeMs = 140.0f;
-constexpr float kRpmFallTimeMs = 240.0f;
-constexpr int kArcSegmentCount = 270;
-constexpr int kArcOuterRadius = 108;
-constexpr int kArcInnerRadius = 103;
-constexpr int kRpmDisplayStep = 25;
 
 ChronosESP32 watch("TachoNav");
 Adafruit_GC9A01A display(&SPI, TFT_DC, TFT_CS, TFT_RST);
-GFXcanvas1 instructionCanvas(kTickerWidth, kTickerHeight);
-std::atomic<bool> displayDirty{true};
+GFXcanvas1 maneuverCanvas(kArrowSize, kArrowSize);
+GFXcanvas1 streetTitleCanvas(kStreetMarqueeCanvasWidth, kStreetHeight);
+uint8_t streetViewportBuffer
+    [(kStreetViewportWidth * kStreetHeight) / 8] = {};
+
 std::atomic<bool> phoneConnected{false};
 std::atomic<bool> navigationDataActive{false};
-String displayedInstruction;
-uint32_t instructionStartedAt = 0;
-uint32_t lastTickerFrameAt = 0;
+std::atomic<int> pendingDayTheme{-1};
+
+enum class ScreenState : uint8_t {
+  Uninitialized,
+  Disconnected,
+  Rpm,
+  Navigating,
+  Rerouting,
+  Arrived,
+};
+
+enum class Maneuver : uint8_t {
+  Straight,
+  Left,
+  Right,
+  UTurn,
+};
+
+enum class StartupPhase : uint8_t {
+  SweepOut,
+  SweepBack,
+  Reveal,
+  Complete,
+};
+
+ScreenState renderedState = ScreenState::Uninitialized;
+StartupPhase startupPhase = StartupPhase::SweepOut;
+uint32_t startupLastFrameAt = 0;
+int startupSegment = 0;
+
+bool dayTheme = kStartWithDayTheme;
 bool navigationMode = false;
 bool navigationCandidate = false;
 uint32_t navigationCandidateSince = 0;
@@ -67,6 +142,8 @@ bool screenTransitionCommitsNavigation = false;
 uint32_t screenTransitionStartedAt = 0;
 uint32_t screenTransitionDurationMs = 0;
 uint32_t lastScreenTransitionFrameAt = 0;
+bool screenNeedsRedraw = true;
+
 uint32_t lastRpmUpdateAt = 0;
 volatile uint32_t lastRpmPulseUs = 0;
 volatile uint32_t rpmPeriodUs = 0;
@@ -78,13 +155,45 @@ uint32_t rpmSimulationStartedAt = 0;
 #endif
 portMUX_TYPE rpmMux = portMUX_INITIALIZER_UNLOCKED;
 
-bool dayTheme = kStartWithDayTheme;
+#if !RPM_SIMULATE
+void IRAM_ATTR onRpmPulse() {
+  const uint32_t pulseUs = micros();
+  portENTER_CRITICAL_ISR(&rpmMux);
+  if (lastRpmPulseUs == 0) {
+    lastRpmPulseUs = pulseUs;
+  } else {
+    const uint32_t pulsePeriodUs = pulseUs - lastRpmPulseUs;
+    if (pulsePeriodUs >= MIN_PULSE_GAP_US) {
+      rpmPeriodUs = pulsePeriodUs;
+      lastRpmPulseUs = pulseUs;
+    }
+  }
+  portEXIT_CRITICAL_ISR(&rpmMux);
+}
+#endif
 
-void drawCentered(String text, int y, uint8_t size, uint16_t color,
-                  int maxWidth = 220);
+uint32_t phoneToastUntil = 0;
+bool lastObservedPhoneConnected = false;
+bool renderedPhoneToast = false;
+bool headerInitialized = false;
+String renderedHeaderStatus;
+String renderedStreet;
+int streetTitleWidth = 0;
+int streetMarqueeOffset = 0;
+int streetMarqueeCycleWidth = 0;
+uint32_t streetMarqueeLastFrameAt = 0;
+uint32_t streetMarqueePauseUntil = 0;
+bool streetMarqueeScrolling = false;
+String renderedTurnDistance;
+String renderedDestinationDistance;
+bool renderedArrow = false;
+bool renderedArrowHasIcon = false;
+uint32_t renderedArrowCrc = 0;
+Maneuver renderedArrowManeuver = Maneuver::Straight;
 
 void applyTheme(bool useDayTheme) {
   dayTheme = useDayTheme;
+  lastArcSegments = -1;
   if (dayTheme) {
     kBackground = GC9A01A_WHITE;
     kPrimary = GC9A01A_BLACK;
@@ -92,8 +201,9 @@ void applyTheme(bool useDayTheme) {
     kMuted = 0x528A;
     kPanel = 0xEF7D;
     kOutline = 0x7BEF;
+    kArcTrackColor = 0xC618;
     kRpmLowColor = 0x0445;
-    kRpmWarnColor = 0xE500;
+    kRpmWarnColor = GC9A01A_YELLOW;
     kRpmRedlineColor = 0xC920;
   } else {
     kBackground = GC9A01A_BLACK;
@@ -102,68 +212,296 @@ void applyTheme(bool useDayTheme) {
     kMuted = GC9A01A_LIGHTGREY;
     kPanel = 0x10A3;
     kOutline = 0x31A6;
+    kArcTrackColor = 0x2104;
     kRpmLowColor = GC9A01A_GREEN;
     kRpmWarnColor = GC9A01A_YELLOW;
     kRpmRedlineColor = GC9A01A_RED;
   }
 }
 
-// === RPM FEATURE ===
-void IRAM_ATTR onRpmPulse() {
-  const uint32_t now = micros();
-  portENTER_CRITICAL_ISR(&rpmMux);
-  const uint32_t gap = now - lastRpmPulseUs;
-  if (lastRpmPulseUs == 0 || gap >= MIN_PULSE_GAP_US) {
-    rpmPeriodUs =
-        (lastRpmPulseUs == 0 || gap > 500000) ? 0 : gap;
-    lastRpmPulseUs = now;
-  }
-  portEXIT_CRITICAL_ISR(&rpmMux);
+void getTextBoundsFor(const String& text, const GFXfont* font, int baseline,
+                      int16_t& x1, int16_t& y1, uint16_t& width,
+                      uint16_t& height) {
+  display.setFont(font);
+  display.getTextBounds(text.c_str(), 0, baseline, &x1, &y1, &width, &height);
+  display.setFont();
 }
 
-float measureRpm(uint32_t nowMs) {
-#if RPM_SIMULATE
-  constexpr uint32_t kSweepHalfPeriodMs = 4000;
-  const uint32_t phase =
-      (nowMs - rpmSimulationStartedAt) % (2 * kSweepHalfPeriodMs);
-  const uint32_t position =
-      phase <= kSweepHalfPeriodMs ? phase : 2 * kSweepHalfPeriodMs - phase;
-  return static_cast<float>(position) * RPM_MAX / kSweepHalfPeriodMs;
-#else
-  uint32_t period;
-  uint32_t lastPulse;
-  portENTER_CRITICAL(&rpmMux);
-  period = rpmPeriodUs;
-  lastPulse = lastRpmPulseUs;
-  portEXIT_CRITICAL(&rpmMux);
+int measuredTextWidth(const String& text, const GFXfont* font) {
+  int16_t x1 = 0;
+  int16_t y1 = 0;
+  uint16_t width = 0;
+  uint16_t height = 0;
+  getTextBoundsFor(text, font, 0, x1, y1, width, height);
+  return width;
+}
 
-  if (lastPulse == 0 || (micros() - lastPulse) > 500000 || period == 0) {
+int availableTextWidth(const GFXfont* font, int baseline) {
+  int16_t x1 = 0;
+  int16_t y1 = 0;
+  uint16_t width = 0;
+  uint16_t height = 0;
+  getTextBoundsFor("Ag", font, baseline, x1, y1, width, height);
+  if (height == 0) {
     return 0;
   }
-  return 60000000.0f / (period * PULSES_PER_REV);
-#endif
+
+  const int bottom = y1 + height - 1;
+  const int verticalDistance =
+      max(abs(y1 - kScreenCenter), abs(bottom - kScreenCenter));
+  if (verticalDistance >= kTextSafeRadius) {
+    return 0;
+  }
+
+  const float halfChord =
+      sqrtf(kTextSafeRadius * kTextSafeRadius -
+            verticalDistance * verticalDistance);
+  return max(0, static_cast<int>(2 * halfChord) - kTextEdgeMargin * 2);
 }
 
-bool updateRpmEstimate(uint32_t nowMs) {
-  const uint32_t elapsedMs = nowMs - lastRpmUpdateAt;
-  if (elapsedMs < kRpmUpdateIntervalMs) {
-    return false;
+String toDisplayAscii(const String& input) {
+  String output;
+  for (size_t i = 0; i < input.length(); ++i) {
+    const uint8_t character = input[i];
+    if (character == 0xC2 && i + 1 < input.length() &&
+        static_cast<uint8_t>(input[i + 1]) == 0xA0) {
+      output += ' ';
+      ++i;
+      continue;
+    }
+    if (character == 0xE2 && i + 2 < input.length() &&
+        static_cast<uint8_t>(input[i + 1]) == 0x80) {
+      const uint8_t thirdByte = input[i + 2];
+      if ((thirdByte >= 0x80 && thirdByte <= 0x8A) ||
+          thirdByte == 0xAF) {
+        output += ' ';
+        i += 2;
+        continue;
+      }
+    }
+    if (character >= 0x20 && character <= 0x7E) {
+      output += static_cast<char>(character);
+    } else if (character >= 0x80 && (character & 0xC0) != 0x80) {
+      output += '?';
+    }
   }
-  lastRpmUpdateAt = nowMs;
+  return output;
+}
 
-  const float measured = min(measureRpm(nowMs), static_cast<float>(RPM_MAX));
-  if (smoothedRpm == 0 && measured == 0) {
+String fitTextToWidth(String text, const GFXfont* font, int maxWidth) {
+  text = toDisplayAscii(text);
+  if (measuredTextWidth(text, font) <= maxWidth) {
+    return text;
+  }
+
+  const String suffix = "...";
+  while (text.length() > 0 &&
+         measuredTextWidth(text + suffix, font) > maxWidth) {
+    text.remove(text.length() - 1);
+  }
+  return text.length() > 0 ? text + suffix : "";
+}
+
+void drawTextAt(String text, int x, int baseline, const GFXfont* font,
+                uint16_t color) {
+  display.setFont(font);
+  display.setTextColor(color);
+  display.setCursor(x, baseline);
+  display.print(text);
+  display.setFont();
+}
+
+void drawCenteredText(String text, int baseline, const GFXfont* font,
+                      uint16_t color, int maxWidth = kScreenWidth) {
+  const int safeWidth = min(maxWidth, availableTextWidth(font, baseline));
+  text = fitTextToWidth(text, font, safeWidth);
+  if (text.length() == 0) {
+    return;
+  }
+
+  int16_t x1 = 0;
+  int16_t y1 = 0;
+  uint16_t width = 0;
+  uint16_t height = 0;
+  getTextBoundsFor(text, font, baseline, x1, y1, width, height);
+  drawTextAt(text, kScreenCenter - width / 2 - x1, baseline, font, color);
+}
+
+void clearSafeRegion(int centerX, int top, int width, int height) {
+  const int regionLeft = centerX - width / 2;
+  const int regionRight = regionLeft + width - 1;
+  for (int y = top; y < top + height; ++y) {
+    const int verticalDistance = abs(y - kScreenCenter);
+    if (verticalDistance >= kTextSafeRadius) {
+      continue;
+    }
+    const int halfChord =
+        static_cast<int>(sqrtf(kTextSafeRadius * kTextSafeRadius -
+                               verticalDistance * verticalDistance)) -
+        kTextEdgeMargin;
+    const int left = max(regionLeft, kScreenCenter - halfChord);
+    const int right = min(regionRight, kScreenCenter + halfChord);
+    if (right >= left) {
+      display.fillRect(left, y, right - left + 1, 1, kBackground);
+    }
+  }
+}
+
+String lowercaseAscii(String text) {
+  text = toDisplayAscii(text);
+  text.toLowerCase();
+  return text;
+}
+
+bool isMissingValue(String value) {
+  value.trim();
+  String normalized = value;
+  normalized.toLowerCase();
+  if (normalized.length() == 0 || normalized == "-" || normalized == "--" ||
+      normalized == "n/a" || normalized == "na" ||
+      normalized == "unknown") {
     return true;
   }
-  const float timeConstantMs =
-      measured < smoothedRpm ? kRpmFallTimeMs : kRpmRiseTimeMs;
-  const float alpha =
-      1.0f - expf(-static_cast<float>(elapsedMs) / timeConstantMs);
-  smoothedRpm += alpha * (measured - smoothedRpm);
-  if (measured == 0 && smoothedRpm < 20.0f) {
-    smoothedRpm = 0;
+  return value.length() == 3 &&
+         static_cast<uint8_t>(value[0]) == 0xE2 &&
+         static_cast<uint8_t>(value[1]) == 0x80;
+}
+
+bool containsAny(const String& text, const char* const* terms,
+                 size_t termCount) {
+  for (size_t i = 0; i < termCount; ++i) {
+    if (text.indexOf(terms[i]) >= 0) {
+      return true;
+    }
   }
+  return false;
+}
+
+bool isArrived(const Navigation& navigation) {
+  String text = lowercaseAscii(navigation.directions + " " + navigation.title);
+  constexpr const char* kArrivalTerms[] = {
+      "arrived", "destination reached", "you have reached",
+      "you've reached"};
+  return containsAny(text, kArrivalTerms,
+                     sizeof(kArrivalTerms) / sizeof(kArrivalTerms[0]));
+}
+
+bool isRerouting(const Navigation& navigation) {
+  String text = lowercaseAscii(navigation.directions + " " + navigation.title);
+  constexpr const char* kRerouteTerms[] = {
+      "rerout", "recalculat", "off route", "off-route", "return to route"};
+  return containsAny(text, kRerouteTerms,
+                     sizeof(kRerouteTerms) / sizeof(kRerouteTerms[0]));
+}
+
+ScreenState determineScreenState(bool connected,
+                                 const Navigation& navigation) {
+  if (!connected) {
+    return ScreenState::Disconnected;
+  }
+  if (!navigationMode) {
+    return ScreenState::Rpm;
+  }
+  if (isArrived(navigation)) {
+    return ScreenState::Arrived;
+  }
+  if (isRerouting(navigation)) {
+    return ScreenState::Rerouting;
+  }
+  return ScreenState::Navigating;
+}
+
+bool parseDistanceMeters(String distance, float& meters) {
+  distance = toDisplayAscii(distance);
+  distance.trim();
+  String normalized = distance;
+  normalized.toLowerCase();
+  if (normalized.length() == 0 ||
+      (!isDigit(normalized[0]) && normalized[0] != '.')) {
+    return false;
+  }
+
+  const bool kilometers =
+      normalized.endsWith("km") || normalized.endsWith("kilometer") ||
+      normalized.endsWith("kilometers") || normalized.endsWith("kilometre") ||
+      normalized.endsWith("kilometres");
+  const bool meterUnits =
+      normalized.endsWith("m") || normalized.endsWith("meter") ||
+      normalized.endsWith("meters") || normalized.endsWith("metre") ||
+      normalized.endsWith("metres");
+  if (!kilometers && !meterUnits) {
+    return false;
+  }
+
+  const float value = distance.toFloat();
+  meters = kilometers ? value * 1000.0f : value;
   return true;
+}
+
+String formatDistance(String input, const String& missingText) {
+  if (isMissingValue(input)) {
+    return missingText;
+  }
+  input = toDisplayAscii(input);
+  input.trim();
+  float meters = 0;
+  if (!parseDistanceMeters(input, meters)) {
+    return input.length() > 0 ? input : missingText;
+  }
+  if (meters < 1000.0f) {
+    return String(static_cast<uint32_t>(lroundf(meters))) + " m";
+  }
+  const float kilometers = meters / 1000.0f;
+  return String(kilometers, kilometers < 10.0f ? 1 : 0) + " km";
+}
+
+String formatEtaTime(const Navigation& navigation) {
+  if (isMissingValue(navigation.eta)) {
+    if (isMissingValue(navigation.duration)) {
+      return "No time";
+    }
+    String duration = toDisplayAscii(navigation.duration);
+    duration.trim();
+    String normalizedDuration = duration;
+    normalizedDuration.toLowerCase();
+    if (normalizedDuration.startsWith("in ")) {
+      duration.remove(0, 3);
+    }
+    return duration.length() > 0 ? duration : "No time";
+  }
+  String eta = toDisplayAscii(navigation.eta);
+  eta.trim();
+
+  String normalized = eta;
+  normalized.toLowerCase();
+  if (normalized.startsWith("arrive by ")) {
+    eta.remove(0, 10);
+  } else if (normalized.startsWith("arrive ")) {
+    eta.remove(0, 7);
+  } else if (normalized.startsWith("by ")) {
+    eta.remove(0, 3);
+  } else if (normalized.startsWith("eta:")) {
+    eta.remove(0, 4);
+  } else if (normalized.startsWith("eta ")) {
+    eta.remove(0, 4);
+  }
+  eta.trim();
+  return eta.length() > 0 ? eta : "No time";
+}
+
+String formatNavigationHeader(const Navigation& navigation) {
+  const String time = formatEtaTime(navigation);
+  const String remainingDistance =
+      formatDistance(navigation.distance, "No distance");
+  return time + " | " + remainingDistance;
+}
+
+int arcOuterRadius() {
+  return dayTheme ? kDayArcOuterRadius : kDarkArcOuterRadius;
+}
+
+int arcInnerRadius() {
+  return dayTheme ? kDayArcInnerRadius : kDarkArcInnerRadius;
 }
 
 uint16_t rpmZoneColor(float rpm) {
@@ -180,8 +518,8 @@ void drawRpmArcSegment(int segment, uint16_t color) {
   constexpr float kPi = 3.14159265f;
   constexpr float kArcStartDegrees = 135.0f;
   constexpr float kArcSweepDegrees = 270.0f;
-  const float innerRadius = dayTheme ? 101.0f : kArcInnerRadius;
-  const float outerRadius = dayTheme ? 110.0f : kArcOuterRadius;
+  const float innerRadius = arcInnerRadius();
+  const float outerRadius = arcOuterRadius();
   const float start =
       (kArcStartDegrees + kArcSweepDegrees * segment / kArcSegmentCount) *
       kPi / 180.0f;
@@ -247,32 +585,14 @@ void drawRpmArcSegment(int segment, uint16_t color) {
   }
 }
 
-void drawRpmArcMarkers() {
-  constexpr float kPi = 3.14159265f;
-  constexpr float kArcStartDegrees = 135.0f;
-  constexpr float kArcSweepDegrees = 270.0f;
-  const int outerRadius = dayTheme ? 110 : kArcOuterRadius;
-  const int markerLength = dayTheme ? 2 : 4;
-  for (uint16_t rpm = 0; rpm <= RPM_MAX; rpm += 1000) {
-    const float angle =
-        (kArcStartDegrees + kArcSweepDegrees * rpm / RPM_MAX) * kPi / 180.0f;
-    for (int radius = outerRadius + 1;
-         radius <= outerRadius + markerLength; ++radius) {
-      display.drawPixel(kScreenCenter + lroundf(radius * cosf(angle)),
-                        kScreenCenter + lroundf(radius * sinf(angle)),
-                        kMuted);
-    }
-  }
-}
-
 void updateRpmArc(float rpm) {
   const int segments = constrain(
       static_cast<int>(rpm * kArcSegmentCount / RPM_MAX), 0,
       kArcSegmentCount);
-  const bool changed = lastArcSegments != segments;
+
   if (lastArcSegments < 0) {
     for (int i = 0; i < kArcSegmentCount; ++i) {
-      drawRpmArcSegment(i, kBackground);
+      drawRpmArcSegment(i, kArcTrackColor);
     }
     lastArcSegments = 0;
   }
@@ -283,39 +603,435 @@ void updateRpmArc(float rpm) {
     drawRpmArcSegment(i, rpmZoneColor(segmentRpm));
   }
   for (int i = lastArcSegments - 1; i >= segments; --i) {
-    drawRpmArcSegment(i, kBackground);
+    drawRpmArcSegment(i, kArcTrackColor);
   }
   lastArcSegments = segments;
-  if (changed) {
-    drawRpmArcMarkers();
-  }
 }
 
-void drawRpmDisplay(float rpm) {
-  const int displayRpm = constrain(
+float measureRpm(uint32_t nowMs) {
+#if RPM_SIMULATE
+  constexpr uint32_t kSweepHalfPeriodMs = 4000;
+  const uint32_t phase =
+      (nowMs - rpmSimulationStartedAt) % (2 * kSweepHalfPeriodMs);
+  const uint32_t position =
+      phase <= kSweepHalfPeriodMs ? phase : 2 * kSweepHalfPeriodMs - phase;
+  return static_cast<float>(position) * RPM_MAX / kSweepHalfPeriodMs;
+#else
+  uint32_t period;
+  uint32_t lastPulse;
+  portENTER_CRITICAL(&rpmMux);
+  period = rpmPeriodUs;
+  lastPulse = lastRpmPulseUs;
+  portEXIT_CRITICAL(&rpmMux);
+
+  if (lastPulse == 0 || (micros() - lastPulse) > 1000000 || period == 0) {
+    return 0;
+  }
+  return 60000000.0f / (period * PULSES_PER_REV);
+#endif
+}
+
+bool updateRpmEstimate(uint32_t nowMs) {
+  const uint32_t elapsedMs = nowMs - lastRpmUpdateAt;
+  if (elapsedMs < kRpmUpdateIntervalMs) {
+    return false;
+  }
+  lastRpmUpdateAt = nowMs;
+
+  const float measured = min(measureRpm(nowMs), static_cast<float>(RPM_MAX));
+  if (smoothedRpm == 0 && measured == 0) {
+    return true;
+  }
+  const float timeConstantMs =
+      measured < smoothedRpm ? kRpmFallTimeMs : kRpmRiseTimeMs;
+  const float alpha =
+      1.0f - expf(-static_cast<float>(elapsedMs) / timeConstantMs);
+  smoothedRpm += alpha * (measured - smoothedRpm);
+  if (measured == 0 && smoothedRpm < 20.0f) {
+    smoothedRpm = 0;
+  }
+  return true;
+}
+
+int roundedDisplayRpm(float rpm) {
+  return constrain(
       static_cast<int>(lroundf(rpm / kRpmDisplayStep) * kRpmDisplayStep), 0,
       RPM_MAX);
-  updateRpmArc(rpm);
-  if (navigationMode) {
-    if (displayRpm != lastDisplayedRpm) {
-      display.fillRect(66, 201, 108, 16, kBackground);
-      drawCentered(String(displayRpm) + " RPM", 202, 1, rpmZoneColor(rpm),
-                   100);
-      lastDisplayedRpm = displayRpm;
+}
+
+void drawLargeRpm(float rpm) {
+  const int displayRpm = roundedDisplayRpm(rpm);
+  if (displayRpm == lastDisplayedRpm) {
+    return;
+  }
+  clearSafeRegion(kScreenCenter, kLargeRpmValueTop, 160,
+                  kLargeRpmValueHeight);
+  drawCenteredText(String(displayRpm), 145, &FreeSansBold24pt7b,
+                   rpmZoneColor(rpm), 200);
+  lastDisplayedRpm = displayRpm;
+}
+
+void drawLargeRpmLabel() {
+  drawCenteredText("RPM", kLargeRpmLabelBaseline, &FreeSansBold12pt7b,
+                   kMuted, 150);
+}
+
+void drawSimulationBadge(bool navigationHeader) {
+#if RPM_SIMULATE
+  const int badgeWidth = navigationHeader ? 44 : 54;
+  constexpr int kBadgeHeight = 16;
+  const int x = navigationHeader ? 44 : kScreenCenter - badgeWidth / 2;
+  display.fillRoundRect(x, kSimBadgeY, badgeWidth, kBadgeHeight, 7, kPanel);
+  if (navigationHeader) {
+    int16_t x1 = 0;
+    int16_t y1 = 0;
+    uint16_t textWidth = 0;
+    uint16_t textHeight = 0;
+    getTextBoundsFor("SIM", &FreeSansBold9pt7b, kSimBadgeY + 12, x1, y1,
+                     textWidth, textHeight);
+    drawTextAt("SIM", x + (badgeWidth - textWidth) / 2 - x1,
+               kSimBadgeY + 12, &FreeSansBold9pt7b, kAccent);
+  } else {
+    drawCenteredText("SIM", kSimBadgeY + 12, &FreeSansBold9pt7b, kAccent,
+                     badgeWidth - 8);
+  }
+#endif
+}
+
+bool connectionToastActive(uint32_t nowMs) {
+  return phoneToastUntil != 0 &&
+         static_cast<int32_t>(phoneToastUntil - nowMs) > 0;
+}
+
+void drawHeader(const Navigation& navigation, ScreenState state,
+                uint32_t nowMs) {
+  clearSafeRegion(kScreenCenter, kHeaderClearTop, 160, kHeaderClearHeight);
+  const bool toastActive = connectionToastActive(nowMs);
+  const bool navigationHeader = state == ScreenState::Navigating ||
+                                state == ScreenState::Rerouting;
+  if (toastActive) {
+    constexpr int kToastWidth = 94;
+    constexpr int kToastHeight = 18;
+    const int x = kScreenCenter - kToastWidth / 2;
+    constexpr int y = 22;
+    display.fillRoundRect(x, y, kToastWidth, kToastHeight, 8, kPanel);
+    const bool connected = phoneConnected.load();
+    drawCenteredText(connected ? "PHONE OK" : "PHONE LOST", y + 13,
+                     &FreeSansBold9pt7b, kPrimary, kToastWidth - 8);
+  } else if (navigationHeader) {
+    drawCenteredText(formatEtaTime(navigation),
+                     kNavigationHeaderTimeBaseline, &FreeSansBold9pt7b,
+                     kPrimary, 180);
+    drawCenteredText(formatDistance(navigation.distance, "No distance"),
+                     kNavigationHeaderDistanceBaseline, &FreeSansBold9pt7b,
+                     kPrimary, 160);
+  }
+  drawSimulationBadge(navigationHeader);
+  renderedHeaderStatus =
+      (state == ScreenState::Navigating || state == ScreenState::Rerouting)
+          ? formatNavigationHeader(navigation)
+          : "";
+  renderedPhoneToast = toastActive;
+  headerInitialized = true;
+}
+
+void drawPhoneDot() {
+  clearSafeRegion(kPhoneDotX, kPhoneDotY - 6, 12, 12);
+  const uint16_t color = phoneConnected.load()
+                             ? kRpmLowColor
+                             : (dayTheme ? GC9A01A_RED : 0x8410);
+  display.fillCircle(kPhoneDotX, kPhoneDotY, 4, color);
+}
+
+String formatStreetName(const Navigation& navigation) {
+  if (isMissingValue(navigation.directions)) {
+    return "Waiting for street guidance";
+  }
+  String street = toDisplayAscii(navigation.directions);
+  street.trim();
+  return street.length() > 0 ? street : "Waiting for street guidance";
+}
+
+void drawStreetMarqueeFrame() {
+  for (size_t i = 0; i < sizeof(streetViewportBuffer); ++i) {
+    streetViewportBuffer[i] = 0;
+  }
+
+  for (int y = 0; y < kStreetHeight; ++y) {
+    for (int x = 0; x < kStreetViewportWidth; ++x) {
+      const int sourceX = streetMarqueeOffset + x;
+      if (sourceX < kStreetMarqueeCanvasWidth &&
+          streetTitleCanvas.getPixel(sourceX, y)) {
+        const size_t byteIndex =
+            y * (kStreetViewportWidth / 8) + x / 8;
+        streetViewportBuffer[byteIndex] |= 0x80 >> (x % 8);
+      }
     }
-  } else if (displayRpm != lastDisplayedRpm) {
-    display.fillRect(24, 82, 192, 60, kBackground);
-    drawCentered(String(displayRpm), 96, 5, rpmZoneColor(rpm), 190);
-    drawCentered("RPM", 145, 2, kMuted);
-    lastDisplayedRpm = displayRpm;
+  }
+
+  display.drawBitmap((kScreenWidth - kStreetViewportWidth) / 2, kStreetTop,
+                     streetViewportBuffer, kStreetViewportWidth, kStreetHeight,
+                     kPrimary, kBackground);
+}
+
+void prepareStreetTitle(const String& street, uint32_t nowMs) {
+  const GFXfont* const font = &FreeSansBold12pt7b;
+  const String canvasText =
+      fitTextToWidth(street, font, kStreetCanvasWidth - 4);
+  int16_t x1 = 0;
+  int16_t y1 = 0;
+  uint16_t textWidth = 0;
+  uint16_t textHeight = 0;
+  getTextBoundsFor(canvasText, font, kStreetBaseline - kStreetTop, x1, y1,
+                   textWidth, textHeight);
+  streetTitleWidth = textWidth + 4;
+
+  streetTitleCanvas.fillScreen(0);
+  streetTitleCanvas.setFont(font);
+  streetTitleCanvas.setTextColor(1);
+  streetTitleCanvas.setTextWrap(false);
+  streetTitleCanvas.setCursor(2 - x1, kStreetBaseline - kStreetTop);
+  streetTitleCanvas.print(canvasText);
+  if (textWidth + 4 > kStreetViewportWidth) {
+    streetTitleCanvas.setCursor(
+        streetTitleWidth + kStreetMarqueeGap + 2 - x1,
+        kStreetBaseline - kStreetTop);
+    streetTitleCanvas.print(canvasText);
+  }
+  streetTitleCanvas.setFont();
+
+  streetMarqueeOffset = 0;
+  streetMarqueeCycleWidth = streetTitleWidth + kStreetMarqueeGap;
+  streetMarqueeLastFrameAt = nowMs;
+  streetMarqueePauseUntil = nowMs + kStreetMarqueePauseMs;
+  streetMarqueeScrolling = streetTitleWidth > kStreetViewportWidth;
+}
+
+void drawStreetName(const Navigation& navigation, uint32_t nowMs) {
+  const String street = formatStreetName(navigation);
+  if (street != renderedStreet) {
+    clearSafeRegion(kScreenCenter, kStreetTop, kStreetViewportWidth,
+                    kStreetHeight);
+    renderedStreet = street;
+    prepareStreetTitle(street, nowMs);
+    if (streetMarqueeScrolling) {
+      drawStreetMarqueeFrame();
+    } else {
+      drawCenteredText(street, kStreetBaseline, &FreeSansBold12pt7b, kPrimary,
+                       kStreetViewportWidth);
+    }
+    return;
+  }
+
+  if (!streetMarqueeScrolling ||
+      static_cast<int32_t>(nowMs - streetMarqueePauseUntil) < 0 ||
+      nowMs - streetMarqueeLastFrameAt < kStreetMarqueeFrameIntervalMs) {
+    return;
+  }
+  streetMarqueeLastFrameAt = nowMs;
+  ++streetMarqueeOffset;
+  if (streetMarqueeOffset >= streetMarqueeCycleWidth) {
+    streetMarqueeOffset = 0;
+    streetMarqueePauseUntil = nowMs + kStreetMarqueePauseMs;
+  }
+  drawStreetMarqueeFrame();
+}
+
+String formatTurnDistance(const Navigation& navigation) {
+  return formatDistance(navigation.title, "Turn distance unavailable");
+}
+
+String formatDestinationDistance(const Navigation& navigation) {
+  const String distance =
+      formatDistance(navigation.distance, "No distance");
+  if (distance == "No distance") {
+    return distance;
+  }
+  return "DEST " + distance;
+}
+
+void drawTurnDistance(const Navigation& navigation) {
+  const String distance = formatTurnDistance(navigation);
+  if (distance == renderedTurnDistance) {
+    return;
+  }
+  clearSafeRegion(kScreenCenter, kTurnDistanceTop, 160,
+                  kTurnDistanceHeight);
+  const bool isRawTitle =
+      distance == toDisplayAscii(navigation.title) &&
+      distance != "Turn distance unavailable";
+  const bool unavailable = distance == "Turn distance unavailable";
+  drawCenteredText(distance, kTurnDistanceBaseline,
+                   unavailable ? &FreeSansBold12pt7b
+                               : isRawTitle ? &FreeSansBold18pt7b
+                                            : &FreeSansBold24pt7b,
+                   kAccent, 160);
+  renderedTurnDistance = distance;
+}
+
+void drawDestinationDistance(const Navigation& navigation) {
+  const String distance = formatDestinationDistance(navigation);
+  if (distance == renderedDestinationDistance) {
+    return;
+  }
+  clearSafeRegion(kScreenCenter, kDestinationTop, 150, kDestinationHeight);
+  drawCenteredText(distance, kDestinationBaseline, &FreeSansBold12pt7b,
+                   kMuted, 150);
+  renderedDestinationDistance = distance;
+}
+
+Maneuver maneuverFromText(const String& directions) {
+  const String text = lowercaseAscii(directions);
+  if (text.indexOf("u-turn") >= 0 || text.indexOf("uturn") >= 0) {
+    return Maneuver::UTurn;
+  }
+  if (text.indexOf("left") >= 0) {
+    return Maneuver::Left;
+  }
+  if (text.indexOf("right") >= 0) {
+    return Maneuver::Right;
+  }
+  return Maneuver::Straight;
+}
+
+void drawVectorArrow(Maneuver maneuver) {
+  display.fillRect(kArrowLeft, kArrowTop, kArrowSize, kArrowSize, kBackground);
+  switch (maneuver) {
+    case Maneuver::Left:
+      display.fillTriangle(82, 116, 113, 84, 113, 148, kAccent);
+      display.fillRect(108, 109, 50, 14, kAccent);
+      break;
+    case Maneuver::Right:
+      display.fillTriangle(158, 116, 127, 84, 127, 148, kAccent);
+      display.fillRect(82, 109, 50, 14, kAccent);
+      break;
+    case Maneuver::UTurn:
+      display.fillRect(111, 106, 14, 43, kAccent);
+      display.fillRect(94, 94, 31, 14, kAccent);
+      display.fillRect(94, 94, 14, 26, kAccent);
+      display.fillTriangle(101, 78, 82, 101, 120, 101, kAccent);
+      break;
+    case Maneuver::Straight:
+    default:
+      display.fillTriangle(120, 78, 84, 115, 156, 115, kAccent);
+      display.fillRect(112, 108, 16, 46, kAccent);
+      break;
   }
 }
 
-void drawSimulationIndicator() {
-#if RPM_SIMULATE
-  drawCentered(navigationMode ? "SIM" : "SIMULATION",
-               navigationMode ? 220 : 166, 1, kMuted);
-#endif
+void drawScaledNavigationIcon(const Navigation& navigation) {
+  maneuverCanvas.fillScreen(0);
+  for (int y = 0; y < kArrowSize; ++y) {
+    const int sourceY = y * 48 / kArrowSize;
+    for (int x = 0; x < kArrowSize; ++x) {
+      const int sourceX = x * 48 / kArrowSize;
+      const int sourceByte = sourceY * 6 + sourceX / 8;
+      const uint8_t sourceMask = 0x80 >> (sourceX % 8);
+      if ((navigation.icon[sourceByte] & sourceMask) != 0) {
+        maneuverCanvas.drawPixel(x, y, 1);
+      }
+    }
+  }
+  display.drawBitmap(kArrowLeft, kArrowTop, maneuverCanvas.getBuffer(),
+                     kArrowSize, kArrowSize, kAccent, kBackground);
+}
+
+void updateTurnArrow(const Navigation& navigation, bool force = false) {
+  const Maneuver maneuver = maneuverFromText(navigation.directions);
+  const bool changed =
+      !renderedArrow || renderedArrowHasIcon != navigation.hasIcon ||
+      (navigation.hasIcon
+           ? renderedArrowCrc != navigation.iconCRC
+           : renderedArrowManeuver != maneuver);
+  if (!force && !changed) {
+    return;
+  }
+
+  if (navigation.hasIcon) {
+    drawScaledNavigationIcon(navigation);
+  } else {
+    drawVectorArrow(maneuver);
+  }
+  renderedArrow = true;
+  renderedArrowHasIcon = navigation.hasIcon;
+  renderedArrowCrc = navigation.iconCRC;
+  renderedArrowManeuver = maneuver;
+}
+
+void drawNavigationContent(const Navigation& navigation, bool force,
+                           uint32_t nowMs) {
+  if (force) {
+    renderedStreet = "";
+    renderedTurnDistance = "";
+    renderedDestinationDistance = "";
+    renderedArrow = false;
+  }
+  drawStreetName(navigation, nowMs);
+  updateTurnArrow(navigation, force);
+  drawTurnDistance(navigation);
+  drawDestinationDistance(navigation);
+}
+
+void drawWaitingForPhone() {
+  drawCenteredText("vrroommm", 79, &FreeSansBold12pt7b, kPrimary,
+                   210);
+}
+
+void drawRpmState() {
+  drawLargeRpm(smoothedRpm);
+}
+
+void drawReroutingState(const Navigation& navigation) {
+  display.drawTriangle(120, 82, 78, 151, 162, 151, kRpmWarnColor);
+  display.fillTriangle(120, 96, 93, 143, 147, 143, kBackground);
+  drawCenteredText("!", 133, &FreeSansBold24pt7b, kRpmWarnColor, 60);
+  drawCenteredText("REROUTING", 174, &FreeSansBold18pt7b, kRpmWarnColor,
+                   190);
+  const String detail = toDisplayAscii(navigation.directions);
+  if (!isMissingValue(navigation.directions)) {
+    drawCenteredText(detail, 196, &FreeSansBold12pt7b, kPrimary, 190);
+  }
+}
+
+void drawArrivedState() {
+  drawCenteredText("ARRIVED", 137, &FreeSansBold24pt7b, kRpmLowColor, 200);
+  drawCenteredText("Destination reached", 163, &FreeSansBold12pt7b, kPrimary,
+                   205);
+}
+
+void renderScreenState(ScreenState state, const Navigation& navigation,
+                       uint32_t nowMs) {
+  display.fillScreen(kBackground);
+  lastArcSegments = -1;
+  lastDisplayedRpm = -1;
+  updateRpmArc(smoothedRpm);
+  drawHeader(navigation, state, nowMs);
+  drawPhoneDot();
+
+  switch (state) {
+    case ScreenState::Disconnected:
+      drawWaitingForPhone();
+      drawLargeRpm(smoothedRpm);
+      drawLargeRpmLabel();
+      break;
+    case ScreenState::Rpm:
+      drawLargeRpm(smoothedRpm);
+      drawLargeRpmLabel();
+      break;
+    case ScreenState::Navigating:
+      drawNavigationContent(navigation, true, nowMs);
+      break;
+    case ScreenState::Rerouting:
+      drawReroutingState(navigation);
+      break;
+    case ScreenState::Arrived:
+      drawArrivedState();
+      break;
+    case ScreenState::Uninitialized:
+      break;
+  }
+  renderedState = state;
+  screenNeedsRedraw = false;
 }
 
 void beginScreenTransition(uint32_t nowMs, uint32_t durationMs,
@@ -326,12 +1042,34 @@ void beginScreenTransition(uint32_t nowMs, uint32_t durationMs,
     screenTransitionCommitsNavigation |= commitNavigation;
     return;
   }
-
   screenTransitionActive = true;
   screenTransitionStartedAt = nowMs;
   screenTransitionDurationMs = durationMs;
-  lastScreenTransitionFrameAt = nowMs - kNavigationTransitionFrameMs;
+  lastScreenTransitionFrameAt = nowMs - kTransitionFrameIntervalMs;
   screenTransitionCommitsNavigation = commitNavigation;
+}
+
+void drawScreenTransition(uint32_t nowMs) {
+  if (!screenTransitionActive ||
+      nowMs - lastScreenTransitionFrameAt < kTransitionFrameIntervalMs) {
+    return;
+  }
+  lastScreenTransitionFrameAt = nowMs;
+  const uint32_t elapsedMs = nowMs - screenTransitionStartedAt;
+  const float progress =
+      min(1.0f, static_cast<float>(elapsedMs) / screenTransitionDurationMs);
+  const float easedProgress = progress * progress * (3.0f - 2.0f * progress);
+  constexpr int kCoverRadius = 172;
+  display.fillCircle(kScreenCenter, kScreenCenter,
+                     lroundf(kCoverRadius * easedProgress), kBackground);
+  if (elapsedMs >= screenTransitionDurationMs) {
+    if (screenTransitionCommitsNavigation) {
+      navigationMode = navigationTransitionTarget;
+    }
+    screenTransitionActive = false;
+    screenTransitionCommitsNavigation = false;
+    screenNeedsRedraw = true;
+  }
 }
 
 void updateNavigationMode(bool requestedMode, uint32_t nowMs) {
@@ -353,284 +1091,88 @@ void updateNavigationMode(bool requestedMode, uint32_t nowMs) {
   }
 }
 
-void drawScreenTransition(uint32_t nowMs) {
-  if (!screenTransitionActive ||
-      nowMs - lastScreenTransitionFrameAt <
-          kNavigationTransitionFrameMs) {
-    return;
-  }
-  lastScreenTransitionFrameAt = nowMs;
+void drawStartupSplash(uint32_t nowMs) {
+  display.fillScreen(kBackground);
+  drawCenteredText("TACHONAV", 119, &FreeSansBold18pt7b, kPrimary, 205);
+  drawCenteredText("STARTING", 146, &FreeSansBold9pt7b, kMuted, 180);
+  startupPhase = StartupPhase::SweepOut;
+  startupSegment = 0;
+  startupLastFrameAt = nowMs - kStartupSegmentIntervalMs;
+}
 
-  const uint32_t elapsedMs = nowMs - screenTransitionStartedAt;
-  const float progress =
-      min(1.0f, static_cast<float>(elapsedMs) /
-                    screenTransitionDurationMs);
-  const float easedProgress = progress * progress * (3.0f - 2.0f * progress);
-  constexpr int kCoverRadius = 172;
-  display.fillCircle(kScreenCenter, kScreenCenter,
-                     lroundf(kCoverRadius * easedProgress), kBackground);
-
-  if (elapsedMs >= screenTransitionDurationMs) {
-    if (screenTransitionCommitsNavigation) {
-      navigationMode = navigationTransitionTarget;
+void updateStartupAnimation(uint32_t nowMs) {
+  if (startupPhase == StartupPhase::SweepOut ||
+      startupPhase == StartupPhase::SweepBack) {
+    if (nowMs - startupLastFrameAt < kStartupSegmentIntervalMs) {
+      return;
     }
-    screenTransitionActive = false;
-    screenTransitionCommitsNavigation = false;
-    displayDirty.store(true);
-  }
-}
-
-void textBounds(const String& text, int x, int y, uint8_t size, int16_t& x1,
-                int16_t& y1, uint16_t& width, uint16_t& height) {
-  display.setTextSize(size);
-  display.getTextBounds(text.c_str(), x, y, &x1, &y1, &width, &height);
-}
-
-int measuredTextWidth(const String& text, uint8_t size) {
-  int16_t x1 = 0;
-  int16_t y1 = 0;
-  uint16_t width = 0;
-  uint16_t height = 0;
-  textBounds(text, 0, 0, size, x1, y1, width, height);
-  return width;
-}
-
-int safeTextWidth(const String& text, int y, uint8_t size) {
-  int16_t x1 = 0;
-  int16_t y1 = 0;
-  uint16_t width = 0;
-  uint16_t height = 0;
-  textBounds(text.length() == 0 ? String("Ag") : text, 0, y, size, x1, y1,
-             width, height);
-  if (height == 0) {
-    return 0;
-  }
-
-  const int top = y1;
-  const int bottom = top + height - 1;
-  const int verticalDistance =
-      max(abs(top - kScreenCenter), abs(bottom - kScreenCenter));
-  if (verticalDistance >= kSafeRadius) {
-    return 0;
-  }
-
-  const float halfChord =
-      sqrtf(kSafeRadius * kSafeRadius -
-            verticalDistance * verticalDistance);
-  return max(0, static_cast<int>(2 * halfChord) - kSafeInset * 2);
-}
-
-String fitText(String text, uint8_t size, int maxWidth) {
-  if (measuredTextWidth(text, size) <= maxWidth) {
-    return text;
-  }
-
-  const String suffix = "...";
-  while (text.length() > 0 &&
-         measuredTextWidth(text + suffix, size) > maxWidth) {
-    text.remove(text.length() - 1);
-  }
-  return text.length() > 0 ? text + suffix : "";
-}
-
-void drawCentered(String text, int y, uint8_t size, uint16_t color,
-                  int maxWidth) {
-  const int safeWidth = safeTextWidth(text, y, size);
-  text = fitText(text, size, min(maxWidth, safeWidth));
-  if (text.length() == 0) {
-    return;
-  }
-
-  int16_t x1 = 0;
-  int16_t y1 = 0;
-  uint16_t width = 0;
-  uint16_t height = 0;
-  textBounds(text, 0, y, size, x1, y1, width, height);
-  display.setTextColor(color);
-  display.setCursor(kScreenCenter - width / 2 - x1, y);
-  display.print(text);
-}
-
-void drawInstructionTicker(const String& instruction, uint32_t now) {
-  if (instruction != displayedInstruction) {
-    displayedInstruction = instruction;
-    instructionStartedAt = now;
-  }
-
-  const int textWidth = measuredTextWidth(instruction, kTickerFontSize);
-  const int overflow = max(0, textWidth - kTickerWidth);
-  int scrollOffset = 0;
-  if (overflow > 0) {
-    constexpr uint32_t kPauseMs = 900;
-    constexpr uint32_t kPixelsPerSecond = 24;
-    const uint32_t scrollDuration =
-        (static_cast<uint32_t>(overflow) * 1000) / kPixelsPerSecond;
-    const uint32_t cycleDuration = 2 * kPauseMs + scrollDuration;
-    const uint32_t phase = (now - instructionStartedAt) % cycleDuration;
-    if (phase > kPauseMs) {
-      scrollOffset = phase < kPauseMs + scrollDuration
-                         ? ((phase - kPauseMs) * kPixelsPerSecond) / 1000
-                         : overflow;
+    startupLastFrameAt = nowMs;
+    const int segment = startupPhase == StartupPhase::SweepOut
+                            ? startupSegment
+                            : kArcSegmentCount - 1 - startupSegment;
+    if (startupPhase == StartupPhase::SweepOut) {
+      const float segmentRpm =
+          (segment + 0.5f) * RPM_MAX / kArcSegmentCount;
+      drawRpmArcSegment(segment, rpmZoneColor(segmentRpm));
+    } else {
+      drawRpmArcSegment(segment, kBackground);
+    }
+    ++startupSegment;
+    if (startupSegment >= kArcSegmentCount) {
+      if (startupPhase == StartupPhase::SweepOut) {
+        startupPhase = StartupPhase::SweepBack;
+        startupSegment = 0;
+      } else {
+        startupPhase = StartupPhase::Reveal;
+        beginScreenTransition(nowMs, kStartupTransitionDurationMs, false);
+      }
+    }
+  } else if (startupPhase == StartupPhase::Reveal) {
+    drawScreenTransition(nowMs);
+    if (!screenTransitionActive) {
+      startupPhase = StartupPhase::Complete;
+#if RPM_SIMULATE
+      rpmSimulationStartedAt = nowMs;
+#endif
+      lastRpmUpdateAt = nowMs;
+      smoothedRpm = 0;
+      screenNeedsRedraw = true;
     }
   }
-
-  instructionCanvas.fillScreen(0);
-  instructionCanvas.setTextSize(kTickerFontSize);
-  instructionCanvas.setTextColor(1);
-  const int textX = overflow == 0 ? (kTickerWidth - textWidth) / 2
-                                  : -scrollOffset;
-  instructionCanvas.setCursor(textX, 0);
-  instructionCanvas.print(instruction);
-  display.drawBitmap(kScreenCenter - kTickerWidth / 2, kTickerY,
-                     instructionCanvas.getBuffer(), kTickerWidth,
-                     kTickerHeight, kPrimary, kBackground);
-}
-
-String formatEta(const Navigation& navigation) {
-  String eta = navigation.eta;
-  eta.trim();
-
-  String normalized = eta;
-  normalized.toLowerCase();
-  if (normalized.startsWith("arrive by ")) {
-    eta.remove(0, 10);
-  } else if (normalized.startsWith("arrive ")) {
-    eta.remove(0, 7);
-  } else if (normalized.startsWith("by ")) {
-    eta.remove(0, 3);
-  }
-  eta.trim();
-
-  if (eta.length() > 0) {
-    return "BY " + eta;
-  }
-  if (navigation.duration.length() > 0) {
-    return "IN " + navigation.duration;
-  }
-  return "";
-}
-
-void drawFrame() {
-  display.drawCircle(kScreenCenter, kScreenCenter, 116, kOutline);
-  display.drawCircle(kScreenCenter, kScreenCenter, 113, kPanel);
-}
-
-void drawStartupAnimation() {
-  display.fillScreen(kBackground);
-  drawFrame();
-  drawCentered("TACHONAV", 103, 3, kPrimary);
-  drawCentered("STARTING", 132, 1, kMuted);
-  for (int segment = 0; segment < kArcSegmentCount; ++segment) {
-    const float segmentRpm =
-        (segment + 0.5f) * RPM_MAX / kArcSegmentCount;
-    drawRpmArcSegment(segment, rpmZoneColor(segmentRpm));
-    delay(2);
-  }
-  for (int segment = kArcSegmentCount - 1; segment >= 0; --segment) {
-    drawRpmArcSegment(segment, kBackground);
-    delay(2);
-  }
-  delay(180);
-}
-
-void transitionFromStartup() {
-  beginScreenTransition(millis(), kStartupTransitionDurationMs, false);
-  while (screenTransitionActive) {
-    watch.loop();
-    drawScreenTransition(millis());
-    delay(1);
-  }
-}
-
-void drawConnectionBadge(bool connected) {
-  constexpr int badgeX = 56;
-  constexpr int badgeY = 35;
-  constexpr int badgeWidth = 128;
-  constexpr int badgeHeight = 22;
-  const uint16_t color = connected ? kRpmLowColor : kRpmWarnColor;
-  display.fillRoundRect(badgeX, badgeY, badgeWidth, badgeHeight, 11, kPanel);
-  display.fillCircle(badgeX + 13, badgeY + badgeHeight / 2, 3, color);
-  drawCentered(connected ? "PHONE CONNECTED" : "PHONE DISCONNECTED",
-               badgeY + 7, 1, color, badgeWidth - 26);
-}
-
-void drawNavigationScreen(const Navigation& navigation) {
-  display.drawCircle(kScreenCenter, 83, 27, kOutline);
-  if (navigation.hasIcon) {
-    display.drawBitmap(96, 59, navigation.icon, 48, 48, kAccent);
-  } else {
-    display.drawLine(120, 62, 120, 92, kAccent);
-    display.drawLine(120, 62, 107, 76, kAccent);
-    display.drawLine(120, 62, 133, 76, kAccent);
-  }
-
-  drawCentered("DISTANCE TO TURN", 111, 1, kMuted);
-  const String turnDistance =
-      navigation.title.length() > 0 ? navigation.title : "--";
-  drawCentered(turnDistance, 121, 2, kAccent);
-  drawCentered("TO DEST " + navigation.distance, 140, 1, kMuted, 172);
-  display.drawFastHLine(52, 150, 136, kOutline);
-  drawInstructionTicker(navigation.directions, millis());
-
-  const String footer = formatEta(navigation);
-  constexpr int footerX = 50;
-  constexpr int footerY = 177;
-  constexpr int footerWidth = 140;
-  constexpr int footerHeight = 23;
-  display.drawRoundRect(footerX, footerY, footerWidth, footerHeight, 10,
-                        kOutline);
-  drawCentered(footer, footerY + 3, 2, kAccent, footerWidth - 16);
-}
-
-void renderScreen() {
-  display.fillScreen(kBackground);
-  drawFrame();
-  const bool connected = phoneConnected.load();
-  drawConnectionBadge(connected);
-
-  Navigation& navigation = watch.getNavigation();
-  lastArcSegments = -1;
-  lastDisplayedRpm = -1;
-  if (navigationMode) {
-    drawNavigationScreen(navigation);
-  } else {
-    displayedInstruction = "";
-  }
-  drawRpmDisplay(smoothedRpm);
-  drawSimulationIndicator();
 }
 
 void connectionCallback(bool connected) {
   phoneConnected.store(connected);
-  displayDirty.store(true);
-  Serial.println(connected ? "Chronos phone connected"
-                           : "Chronos phone disconnected");
 }
 
 void configurationCallback(Config config, uint32_t first, uint32_t second) {
   if (config == CF_NAV_DATA) {
-    const bool active = first != 0;
-    navigationDataActive.store(active);
-    Serial.println(active ? "[NAV] Chronos navigation active"
-                          : "[NAV] Chronos navigation inactive");
-  } else if (config == CF_NAV_ICON && first == 2 && navigationMode) {
-    displayDirty.store(true);
+    navigationDataActive.store(first != 0);
   } else if (config == CF_RTW) {
-    const bool useDayTheme = second != 0;
-    if (useDayTheme != dayTheme) {
-      applyTheme(useDayTheme);
-      beginScreenTransition(millis(), kThemeTransitionDurationMs, false);
-      displayDirty.store(true);
-    }
+    pendingDayTheme.store(second != 0 ? 1 : 0);
   }
+}
+
+void applyPendingTheme(uint32_t nowMs) {
+  const int requestedTheme = pendingDayTheme.exchange(-1);
+  if (requestedTheme < 0 || (requestedTheme != 0) == dayTheme) {
+    return;
+  }
+
+  applyTheme(requestedTheme != 0);
+  if (startupPhase == StartupPhase::Complete ||
+      startupPhase == StartupPhase::Reveal) {
+    beginScreenTransition(nowMs, kThemeTransitionDurationMs, false);
+  } else {
+    drawStartupSplash(nowMs);
+  }
+  screenNeedsRedraw = true;
 }
 
 }  // namespace
 
 void setup() {
   Serial.begin(115200);
-
-  // === RPM FEATURE ===
   pinMode(RPM_PIN, INPUT_PULLDOWN);
 #if !RPM_SIMULATE
   attachInterrupt(digitalPinToInterrupt(RPM_PIN), onRpmPulse, RISING);
@@ -638,53 +1180,67 @@ void setup() {
 
   SPI.begin(TFT_SCLK, -1, TFT_MOSI, TFT_CS);
   display.begin(40000000);
-  display.setRotation(0);
+  display.setRotation(kDisplayRotationDegrees / 90);
   applyTheme(kStartWithDayTheme);
-  display.fillScreen(kBackground);
+  drawStartupSplash(millis());
 
   watch.setConnectionCallback(connectionCallback);
   watch.setConfigurationCallback(configurationCallback);
-  drawStartupAnimation();
   watch.begin();
-  transitionFromStartup();
-
-  Serial.print("Chronos BLE address: ");
-  Serial.println(watch.getAddress());
-  renderScreen();
-  displayDirty.store(false);
-  lastRpmUpdateAt = millis();
-#if RPM_SIMULATE
-  rpmSimulationStartedAt = lastRpmUpdateAt;
-  Serial.println("[RPM] Simulation enabled");
-#else
-  Serial.println("[RPM] Hardware pulse input enabled");
-#endif
 }
 
 void loop() {
   watch.loop();
-
-  // === RPM FEATURE ===
   const uint32_t now = millis();
-  Navigation& navigation = watch.getNavigation();
-  updateNavigationMode(navigationDataActive.load() || navigation.active, now);
-  drawScreenTransition(now);
-  const bool rpmUpdated = updateRpmEstimate(now);
+  applyPendingTheme(now);
 
-  if (displayDirty.exchange(false)) {
-    if (!screenTransitionActive) {
-      renderScreen();
-    }
-  } else if (rpmUpdated && !screenTransitionActive) {
-    drawRpmDisplay(smoothedRpm);
+  const bool connected = phoneConnected.load();
+  if (connected != lastObservedPhoneConnected) {
+    lastObservedPhoneConnected = connected;
+    phoneToastUntil = now + kConnectionToastDurationMs;
   }
 
-  if (!screenTransitionActive && navigationMode &&
-      navigation.directions == displayedInstruction &&
-      measuredTextWidth(navigation.directions, kTickerFontSize) >
-          kTickerWidth &&
-      now - lastTickerFrameAt >= 50) {
-    lastTickerFrameAt = now;
-    drawInstructionTicker(navigation.directions, now);
+  if (startupPhase != StartupPhase::Complete) {
+    updateRpmEstimate(now);
+    updateStartupAnimation(now);
+    return;
+  }
+
+  Navigation& navigation = watch.getNavigation();
+  const bool requestedNavigation =
+      connected &&
+      (navigationDataActive.load() || navigation.active);
+  updateNavigationMode(requestedNavigation, now);
+  drawScreenTransition(now);
+  const bool rpmUpdated = updateRpmEstimate(now);
+  if (screenTransitionActive) {
+    return;
+  }
+
+  const ScreenState state = determineScreenState(connected, navigation);
+  if (screenNeedsRedraw || state != renderedState) {
+    renderScreenState(state, navigation, now);
+    return;
+  }
+
+  if (rpmUpdated) {
+    updateRpmArc(smoothedRpm);
+    if (state == ScreenState::Disconnected || state == ScreenState::Rpm) {
+      drawLargeRpm(smoothedRpm);
+    }
+  }
+
+  if (state == ScreenState::Navigating) {
+    drawNavigationContent(navigation, false, now);
+  }
+
+  const bool toastActive = connectionToastActive(now);
+  const String headerStatus =
+      (state == ScreenState::Navigating || state == ScreenState::Rerouting)
+          ? formatNavigationHeader(navigation)
+          : "";
+  if (!headerInitialized || headerStatus != renderedHeaderStatus ||
+      toastActive != renderedPhoneToast) {
+    drawHeader(navigation, state, now);
   }
 }
