@@ -45,21 +45,28 @@ sensor. Set `RPM_SIMULATE` to `1` to test with a simulated RPM sweep.
 The screen shows a `SIMULATION` indicator (or `SIM` during navigation) when
 that mode is compiled in.
 
+The display supports the existing dark theme and a high-contrast light theme for 
+easy viewing in the day.
+In the Chronos app, enable Raise to Wake for the day theme and disable it for
+the dark theme. This uses the app's Raise to Wake setting as the display theme
+switch. This makes it so that you can set the display to automatically change themes
+during different times of the day.
+The startup default is controlled by `kStartWithDayTheme` near the top
+of `src/main.cpp`. This is used for testing purposes. Setting it tot true will boot the display with light theme.
+Theme changes use a 500 ms eased circular transition.
+
 The RPM screen is shown when navigation is inactive, with a large center
-reading in a bold italic font and a 270-degree, 6-pixel-thick arc. Tick marks
-appear every 1,000 RPM, with a moving pointer at the current reading. At
-redline, the screen background flashes red without blocking BLE handling.
+reading and a 270-degree arc. Tick marks appear every 1,000 RPM.
 During navigation, the arc and a small RPM reading share the screen with the
 Chronos turn icon, distance to the next turn, total destination distance,
 directions, and ETA. Navigation mode follows Chronos navigation events with
-700 ms hysteresis. There is no Wi-Fi or web-server RPM output.
+700 ms hysteresis, then uses a short eased circular transition when switching
+between the RPM and navigation screens. The navigation mode is subject to be updated 
+heavily in the upcoming versions.
 
 On startup, a short welcome screen draws a sweeping arc out and back before
-Chronos BLE is initialized. Outside navigation mode, reaching redline flashes
-the original red background at 5 Hz while keeping the UI and a larger white RPM
-number visible. The display is briefly blanked while each background change is
-drawn to prevent a top-to-bottom color wipe. The redline flash is disabled as
-soon as navigation becomes active.
+Chronos BLE is initialized, then transitions to the live screen over 500 ms.
+
 
 ## Build and flash
 
@@ -72,12 +79,10 @@ environment. Open the serial monitor at 115200 baud for BLE connection status.
    phone and allow its requested Bluetooth and notification access permissions.
    Notification access is needed for the app to relay Google Maps guidance.
 2. Pair from Chronos: Watches > Pair New Devices > Search, then select
-   `TachoNav`. Do not pair from Android's Bluetooth settings.
+   `TachoNav`(will think of a better name soon). Do not pair from Android's Bluetooth settings.
 3. Start turn-by-turn navigation in Google Maps. The display shows the
    transferred direction icon, distance, instruction, and ETA when available.
 
 The screen has no touch input; it is a read-only guidance display. This
 prototype currently uses only the basic GC9A01 drawing API and Chronos BLE
 callbacks, keeping the UI small for the ESP32-C3.
-
-Treat it as a supplementary display, not a safety-certified navigation device.
