@@ -1,18 +1,33 @@
 # ESP32-C3 Chronos Navigation Display + Tachometer
 
-This prototype shows turn-by-turn guidance received over BLE from the Chronos
-Android app. Google Maps and the phone provide location and route calculation;
-the ESP32-C3 only receives and displays the current instruction. It does not
-contain a GPS receiver or calculate routes on-device. It can also display RPM
-measured from an inductive tachometer.
+This prototype shows turn-by-turn guidance received over BLE from the Chronos app.
+Google Maps and the phone provide location and route calculation;
+The display shows turn-by-turn navigations recieved from the phone when the navigation
+is active, with an arc shwoing the RPM. When the navigation is not active, the display switches
+to RPM only mode. Currently, there are two RPM UIs available.
+The main goal for the device is to make a portable navigation device and a tachometer without
+splicing or tampering with the bike's internals. The only wire to the bike is the RPM pulse wire, which is 
+wrapped around the HT lead just above the spark plug. 
 
 # DEMO on my bajaj discover:
-<img src="/assets/svideo2.gif"> <img src="/assets/photo2.jpeg" width="400">
+<table>
+  <tr>
+    <td><video src="assets/showcase.mp4" controls width="100%"></video></td>
+    <td><img src="assets/tank.jpeg" width="100%"></td>
+  </tr>
+  <tr>
+    <td><video src="assets/showcase2.mp4" controls width="100%"></video></td>
+    <td><img src="assets/photo1.jpeg" width="100%"></td>
+  </tr>
+</table>
 ## Hardware
 
 - ESP32-C3
 - 1.28-inch, 240x240 round TFT using the GC9A01 controller
-- Android phone with the Chronos app
+- Phone with the Chronos app
+- 2x n14148 diodes (schottky diodes work too, just use 10k instead of 470k ohm resistor)
+- 1x 10k ohm resistor
+- 1x 470k ohm resistor
 
 The SPI pin defaults match the wiring reported for this board:
 
@@ -28,44 +43,58 @@ The SPI pin defaults match the wiring reported for this board:
 | GND | GND |
 | RPM pulse input | GPIO 3 |
 
-Check the pin labels and voltage requirements for your exact board. If its
-wiring differs, edit the `TFT_*` pin values in `platformio.ini` before building.
-The backlight is assumed to be wired to 3.3V; if it is connected to a GPIO,
-add backlight control for that board.
 
 ## RPM input
 
 GPIO 3 expects a clean 3.3V logic pulse. Do not connect an ignition-coil or
-12V signal directly: use a suitable optocoupler/ignition tach adapter or
-conditioned Hall sensor output. Add an external pull-down if the conditioned
-signal does not provide a defined low level. The default assumes 0.5 pulses per
-crankshaft revolution. Change `PULSES_PER_REV`, `RPM_MAX`, `RPM_WARN`,
-`RPM_REDLINE`, and `MIN_PULSE_GAP_US` in `src/main.cpp` for the engine and
+12V signal directly. The schematic is provided in [circuit](circuit.jpeg). The default assumes 1 pulses per
+crankshaft revolution. for a 4 stroke single cylinder without wasted spark, change `PULSES_PER_REV` in src/main to 0.5.
+Also change `RPM_MAX`, `RPM_WARN`, `RPM_REDLINE`, and `MIN_PULSE_GAP_US` in `src/main.cpp` for your engine
 sensor. Set `RPM_SIMULATE` to `1` to test with a simulated RPM sweep.
-The screen shows a `SIMULATION` indicator (or `SIM` during navigation) when
-that mode is compiled in.
 
-The display supports the existing dark theme and a high-contrast light theme for 
-easy viewing in the day.
-In the Chronos app, enable Raise to Wake for the day theme and disable it for
-the dark theme. This uses the app's Raise to Wake setting as the display theme
-switch. This makes it so that you can set the display to automatically change themes
-during different times of the day.
-The startup default is controlled by `kStartWithDayTheme` near the top
-of `src/main.cpp`. This is used for testing purposes. Setting it tot true will boot the display with light theme.
-Theme changes use a 500 ms eased circular transition.
+The display has a high-contrast dark theme and light/day theme. In the Chronos
+app, Raise to Wake enabled selects the light theme and disabled selects dark.
+The boot theme is controlled by `kStartWithDayTheme` near the top of
+`src/main.cpp`. Theme changes use an eased 500 ms transition.
 
-The RPM screen is shown when navigation is inactive, with a large center
-reading and a 270-degree arc. Tick marks appear every 1,000 RPM.
-During navigation, the arc and a small RPM reading share the screen with the
-Chronos turn icon, distance to the next turn, total destination distance,
-directions, and ETA. Navigation mode follows Chronos navigation events with
-700 ms hysteresis, then uses a short eased circular transition when switching
-between the RPM and navigation screens. The navigation mode is subject to be updated 
-heavily in the upcoming versions.
+The display rotation is `kDisplayRotationDegrees = 0`. Set it to
+0, 90, or 270 if your installation is mounted differently.
 
-On startup, a short welcome screen draws a sweeping arc out and back before
-Chronos BLE is initialized, then transitions to the live screen over 500 ms.
+The 240x240 UI uses a 270-degree RPM arc and FreeSans GFX fonts. These scalable
+bitmap fonts are larger than the built-in font, but Adafruit GFX does not
+anti-alias them. The screen states are:
+
+- **Disconnected:** “WAITING FOR PHONE” with the RPM still visible.
+- **Connected, no navigation:** RPM is rendered by the selected RPM UI.
+- **Selectable RPM UI:** the Chronos app's 24-hour setting selects the
+  separate Guerrilla-inspired dial, with a moving hollow-tip needle,
+  segmented warning/redline arc, and digital RPM pill. The 12-hour setting
+  selects the original RPM screen. Disconnected RPM mode follows the same
+  selection and shows “WAITING FOR PHONE”; navigation keeps its existing
+  renderer. The display switches only when Chronos reports a changed setting.
+- **Navigating:** arrival time, one-line directions text (scrolling when it
+  does not fit), a large maneuver arrow, prominent next-turn distance,
+  destination distance, and a phone-status dot. The top shows arrival time and
+  remaining destination distance on separate lines.
+- **Rerouting/off route:** a yellow bottom popup for five seconds, inferred
+  from English Chronos instruction text such as “rerouting”, “recalculating”,
+  or “off route”; the navigation screen stays visible.
+- **Arrived:** a brief arrival screen, inferred from English instruction text
+  such as “arrived”.
+
+Chronos does not provide dedicated rerouting or arrived flags in the
+navigation data used here, so those two states rely on the English-text
+heuristics above.
+The navigation screen updates text and the RPM arc in bounded regions; the maneuver
+arrow is redrawn only when its icon or maneuver changes. State changes use a
+short eased transition, and startup draws a non-blocking RPM sweep out and
+back. The Chronos service loop continues during the animation.
+
+UI tuning constants are grouped near the top of `src/main.cpp`: rotation and
+startup theme, dark/day arc inner and outer radii, text-safe radius and margin,
+arrow size, transition durations, RPM/arc colors, and street marquee timing.
+
+The navigation mode is a work in progress.
 
 
 ## Build and flash
@@ -75,14 +104,16 @@ environment. Open the serial monitor at 115200 baud for BLE connection status.
 
 ## Pair and use
 
-1. Install the [Chronos app](https://chronos.ke/app?id=c3-mini) on the Android
+1. Install the [Chronos app](https://chronos.ke/app?id=c3-mini) on the your
    phone and allow its requested Bluetooth and notification access permissions.
    Notification access is needed for the app to relay Google Maps guidance.
 2. Pair from Chronos: Watches > Pair New Devices > Search, then select
-   `TachoNav`(will think of a better name soon). Do not pair from Android's Bluetooth settings.
+   `TachoNav`(will think of a better name soon). Do not pair from your phone's Bluetooth settings.
 3. Start turn-by-turn navigation in Google Maps. The display shows the
    transferred direction icon, distance, instruction, and ETA when available.
 
 The screen has no touch input; it is a read-only guidance display. This
 prototype currently uses only the basic GC9A01 drawing API and Chronos BLE
 callbacks, keeping the UI small for the ESP32-C3.
+
+The code was written by free github copilot, so expect some inconsistencies.
