@@ -2,6 +2,7 @@
 #include <Adafruit_GC9A01A.h>
 #include <Adafruit_GFX.h>
 #include <ChronosESP32.h>
+#include "NeedleRpmUi.h"
 #include <Fonts/FreeSansBold9pt7b.h>
 #include <Fonts/FreeSansBold12pt7b.h>
 #include <Fonts/FreeSansBold18pt7b.h>
@@ -103,6 +104,7 @@ uint8_t streetViewportBuffer
 std::atomic<bool> phoneConnected{false};
 std::atomic<bool> navigationDataActive{false};
 std::atomic<int> pendingDayTheme{-1};
+std::atomic<int> pendingNeedleRpmUi{-1};
 
 enum class ScreenState : uint8_t {
   Uninitialized,
@@ -133,6 +135,7 @@ uint32_t startupLastFrameAt = 0;
 int startupSegment = 0;
 
 bool dayTheme = kStartWithDayTheme;
+bool useNeedleRpmUi = true;
 bool navigationMode = false;
 bool navigationCandidate = false;
 uint32_t navigationCandidateSince = 0;
@@ -705,10 +708,12 @@ bool connectionToastActive(uint32_t nowMs) {
 
 void drawHeader(const Navigation& navigation, ScreenState state,
                 uint32_t nowMs) {
-  clearSafeRegion(kScreenCenter, kHeaderClearTop, 160, kHeaderClearHeight);
   const bool toastActive = connectionToastActive(nowMs);
   const bool navigationHeader = state == ScreenState::Navigating ||
                                 state == ScreenState::Rerouting;
+  if (navigationHeader) {
+    clearSafeRegion(kScreenCenter, kHeaderClearTop, 160, kHeaderClearHeight);
+  }
   if (toastActive) {
     constexpr int kToastWidth = 94;
     constexpr int kToastHeight = 18;
@@ -726,7 +731,9 @@ void drawHeader(const Navigation& navigation, ScreenState state,
                      kNavigationHeaderDistanceBaseline, &FreeSansBold9pt7b,
                      kPrimary, 160);
   }
-  drawSimulationBadge(navigationHeader);
+  if (navigationHeader) {
+    drawSimulationBadge(true);
+  }
   renderedHeaderStatus =
       (state == ScreenState::Navigating || state == ScreenState::Rerouting)
           ? formatNavigationHeader(navigation)
@@ -999,8 +1006,24 @@ void drawArrivedState() {
                    205);
 }
 
+bool drawNeedleRpmUi(bool waitingForPhone, bool redraw) {
+  const NeedleRpmUi::Palette palette = {
+      kBackground, kPrimary, kMuted, kArcTrackColor, GC9A01A_RED};
+  return NeedleRpmUi::draw(display, smoothedRpm, RPM_MAX, RPM_WARN,
+                           RPM_REDLINE, palette, waitingForPhone, redraw);
+}
+
 void renderScreenState(ScreenState state, const Navigation& navigation,
                        uint32_t nowMs) {
+  if ((state == ScreenState::Rpm || state == ScreenState::Disconnected) &&
+      useNeedleRpmUi) {
+    if (drawNeedleRpmUi(state == ScreenState::Disconnected, true)) {
+      renderedState = state;
+      screenNeedsRedraw = false;
+      return;
+    }
+  }
+
   display.fillScreen(kBackground);
   lastArcSegments = -1;
   lastDisplayedRpm = -1;
@@ -1150,6 +1173,24 @@ void configurationCallback(Config config, uint32_t first, uint32_t second) {
     navigationDataActive.store(first != 0);
   } else if (config == CF_RTW) {
     pendingDayTheme.store(second != 0 ? 1 : 0);
+  } else if (config == CF_HR24) {
+    pendingNeedleRpmUi.store(second != 0 ? 1 : 0);
+  }
+}
+
+void applyPendingRpmUi() {
+  const int requestedUi = pendingNeedleRpmUi.exchange(-1);
+  if (requestedUi < 0) {
+    return;
+  }
+
+  const bool nextUseNeedleUi = requestedUi != 0;
+  if (nextUseNeedleUi != useNeedleRpmUi) {
+    useNeedleRpmUi = nextUseNeedleUi;
+    if (renderedState == ScreenState::Rpm ||
+        renderedState == ScreenState::Disconnected) {
+      screenNeedsRedraw = true;
+    }
   }
 }
 
@@ -1186,6 +1227,7 @@ void setup() {
 
   watch.setConnectionCallback(connectionCallback);
   watch.setConfigurationCallback(configurationCallback);
+  watch.set24Hour(true);
   watch.begin();
 }
 
@@ -1193,6 +1235,7 @@ void loop() {
   watch.loop();
   const uint32_t now = millis();
   applyPendingTheme(now);
+  applyPendingRpmUi();
 
   const bool connected = phoneConnected.load();
   if (connected != lastObservedPhoneConnected) {
@@ -1218,15 +1261,25 @@ void loop() {
   }
 
   const ScreenState state = determineScreenState(connected, navigation);
+  const bool toastActive = connectionToastActive(now);
+  if (renderedPhoneToast && !toastActive) {
+    screenNeedsRedraw = true;
+  }
   if (screenNeedsRedraw || state != renderedState) {
     renderScreenState(state, navigation, now);
     return;
   }
 
   if (rpmUpdated) {
-    updateRpmArc(smoothedRpm);
-    if (state == ScreenState::Disconnected || state == ScreenState::Rpm) {
-      drawLargeRpm(smoothedRpm);
+    const bool needleUiActive =
+        useNeedleRpmUi &&
+        (state == ScreenState::Rpm || state == ScreenState::Disconnected) &&
+        drawNeedleRpmUi(state == ScreenState::Disconnected, false);
+    if (!needleUiActive) {
+      updateRpmArc(smoothedRpm);
+      if (state == ScreenState::Disconnected || state == ScreenState::Rpm) {
+        drawLargeRpm(smoothedRpm);
+      }
     }
   }
 
@@ -1234,7 +1287,6 @@ void loop() {
     drawNavigationContent(navigation, false, now);
   }
 
-  const bool toastActive = connectionToastActive(now);
   const String headerStatus =
       (state == ScreenState::Navigating || state == ScreenState::Rerouting)
           ? formatNavigationHeader(navigation)
