@@ -13,10 +13,10 @@ wrapped around the HT lead just above the spark plug.
 <table>
   <tr>
     <td><img src="assets/RPM1white.jpeg" width="100%"></td>
-    <td><img src="assets/tank.jpeg" width="100%"></td>
+    <td><img src="assets/navdark.jpeg" width="100%"></td>
   </tr>
   <tr>
-    <td><img src="assets/navdark.jpeg" width="100%"></td>
+    <td><img src="assets/tank.jpeg" width="100%"></td>
     <td><img src="assets/photo1.jpeg" width="100%"></td>
   </tr>
 </table>
