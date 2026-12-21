@@ -12,7 +12,7 @@ wrapped around the HT lead just above the spark plug.
 # DEMO on my bajaj discover:
 <table>
   <tr>
-    <td><img src="assets/RPM1white.jpeg" width="100%"></td>
+    <td><img src="assets/RPMwhite1.jpeg" width="100%"></td>
     <td><img src="assets/navdark.jpeg" width="100%"></td>
   </tr>
   <tr>
