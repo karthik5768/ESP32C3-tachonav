@@ -20,6 +20,9 @@ wrapped around the HT lead just above the spark plug.
     <td><img src="assets/photo1.jpeg" width="100%"></td>
   </tr>
 </table>
+
+Video Demo: https://youtube.com/shorts/mqU_11xA-3A?feature=share
+            https://youtube.com/shorts/eJcyY-SfeQ0?feature=share
 ## Hardware
 
 - ESP32-C3
@@ -75,7 +78,9 @@ anti-alias them. The screen states are:
 - **Navigating:** arrival time, one-line directions text (scrolling when it
   does not fit), a large maneuver arrow, prominent next-turn distance,
   destination distance, and a phone-status dot. The top shows arrival time and
-  remaining destination distance on separate lines.
+  remaining destination distance on separate lines. Explicit left/right/U-turn
+  instructions take precedence over a conflicting navigation icon, and a zero
+  next-turn distance is shown as “Now”.
 - **Rerouting/off route:** a yellow bottom popup for five seconds, inferred
   from English Chronos instruction text such as “rerouting”, “recalculating”,
   or “off route”; the navigation screen stays visible.

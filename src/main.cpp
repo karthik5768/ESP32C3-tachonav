@@ -845,7 +845,33 @@ void drawStreetName(const Navigation& navigation, uint32_t nowMs) {
 }
 
 String formatTurnDistance(const Navigation& navigation) {
-  return formatDistance(navigation.title, "Turn distance unavailable");
+  String title = toDisplayAscii(navigation.title);
+  title.trim();
+
+  float meters = 0.0f;
+  if (parseDistanceMeters(title, meters) && meters < 0.5f) {
+    return "Now";
+  }
+
+  bool numericZero = title.length() > 0;
+  bool hasDigit = false;
+  bool hasDecimalPoint = false;
+  for (size_t i = 0; i < title.length(); ++i) {
+    const char character = title[i];
+    if (isDigit(character)) {
+      hasDigit = true;
+    } else if (character == '.' && !hasDecimalPoint) {
+      hasDecimalPoint = true;
+    } else {
+      numericZero = false;
+      break;
+    }
+  }
+  if (numericZero && hasDigit && title.toFloat() == 0.0f) {
+    return "Now";
+  }
+
+  return formatDistance(title, "Turn distance unavailable");
 }
 
 String formatDestinationDistance(const Navigation& navigation) {
@@ -887,18 +913,54 @@ void drawDestinationDistance(const Navigation& navigation) {
   renderedDestinationDistance = distance;
 }
 
-Maneuver maneuverFromText(const String& directions) {
+bool maneuverFromText(const String& directions, Maneuver& maneuver) {
   const String text = lowercaseAscii(directions);
   if (text.indexOf("u-turn") >= 0 || text.indexOf("uturn") >= 0) {
-    return Maneuver::UTurn;
+    maneuver = Maneuver::UTurn;
+    return true;
   }
-  if (text.indexOf("left") >= 0) {
-    return Maneuver::Left;
+
+  struct ManeuverPhrase {
+    const char* text;
+    Maneuver maneuver;
+  };
+  constexpr ManeuverPhrase kManeuverPhrases[] = {
+      {"slight left", Maneuver::Left}, {"slight right", Maneuver::Right},
+      {"sharp left", Maneuver::Left},  {"sharp right", Maneuver::Right},
+      {"bear left", Maneuver::Left},   {"bear right", Maneuver::Right},
+      {"keep left", Maneuver::Left},   {"keep right", Maneuver::Right},
+      {"stay left", Maneuver::Left},   {"stay right", Maneuver::Right},
+      {"turn left", Maneuver::Left},   {"turn right", Maneuver::Right},
+      {"left turn", Maneuver::Left},   {"right turn", Maneuver::Right},
+      {"merge left", Maneuver::Left},  {"merge right", Maneuver::Right},
+      {"exit left", Maneuver::Left},   {"exit right", Maneuver::Right},
+      {"take left", Maneuver::Left},   {"take right", Maneuver::Right}};
+
+  int earliestMatch = -1;
+  for (const ManeuverPhrase& phrase : kManeuverPhrases) {
+    const int match = text.indexOf(phrase.text);
+    if (match >= 0 && (earliestMatch < 0 || match < earliestMatch)) {
+      earliestMatch = match;
+      maneuver = phrase.maneuver;
+    }
   }
-  if (text.indexOf("right") >= 0) {
-    return Maneuver::Right;
+  if (earliestMatch >= 0) {
+    return true;
   }
-  return Maneuver::Straight;
+
+  String trimmedText = text;
+  trimmedText.trim();
+  if (trimmedText == "left" || trimmedText.startsWith("left ") ||
+      trimmedText.startsWith("left,") || trimmedText.startsWith("left:")) {
+    maneuver = Maneuver::Left;
+    return true;
+  }
+  if (trimmedText == "right" || trimmedText.startsWith("right ") ||
+      trimmedText.startsWith("right,") || trimmedText.startsWith("right:")) {
+    maneuver = Maneuver::Right;
+    return true;
+  }
+  return false;
 }
 
 void drawVectorArrow(Maneuver maneuver) {
@@ -944,23 +1006,26 @@ void drawScaledNavigationIcon(const Navigation& navigation) {
 }
 
 void updateTurnArrow(const Navigation& navigation, bool force = false) {
-  const Maneuver maneuver = maneuverFromText(navigation.directions);
+  Maneuver maneuver = Maneuver::Straight;
+  const bool textHasManeuver =
+      maneuverFromText(navigation.directions, maneuver);
+  const bool useIcon = navigation.hasIcon && !textHasManeuver;
   const bool changed =
-      !renderedArrow || renderedArrowHasIcon != navigation.hasIcon ||
-      (navigation.hasIcon
+      !renderedArrow || renderedArrowHasIcon != useIcon ||
+      (useIcon
            ? renderedArrowCrc != navigation.iconCRC
            : renderedArrowManeuver != maneuver);
   if (!force && !changed) {
     return;
   }
 
-  if (navigation.hasIcon) {
+  if (useIcon) {
     drawScaledNavigationIcon(navigation);
   } else {
     drawVectorArrow(maneuver);
   }
   renderedArrow = true;
-  renderedArrowHasIcon = navigation.hasIcon;
+  renderedArrowHasIcon = useIcon;
   renderedArrowCrc = navigation.iconCRC;
   renderedArrowManeuver = maneuver;
 }
